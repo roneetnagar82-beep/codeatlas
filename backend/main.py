@@ -9,6 +9,7 @@ from chunker import chunk_file
 from embedder import embed_texts, embed_query
 from database import get_connection, init_db, save_repo_and_chunks, get_all_repos, hybrid_search
 from rag_engine import generate_code_answer
+from cache import get_cached_answer, set_cached_answer, invalidate_repo_cache
 
 load_dotenv()
 
@@ -18,7 +19,13 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(title="CodeAtlas API", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 class RepoRequest(BaseModel):
     repo_url: str
@@ -73,6 +80,7 @@ def ingest_repo(request: RepoRequest):
             chunk["embedding"] = emb
 
         repo_id = save_repo_and_chunks(request.repo_url, len(files), all_chunks)
+        invalidate_repo_cache(repo_id)
 
         return {
             "status": "indexed_with_vectors",
@@ -105,6 +113,16 @@ def search_codebase(request: SearchRequest):
 @app.post("/ask")
 def ask_codebase(request: AskRequest):
     try:
+        cached = get_cached_answer(request.repo_id, request.question, request.top_k)
+        if cached:
+            return {
+                "repo_id": request.repo_id,
+                "question": request.question,
+                "answer": cached["answer"],
+                "citations": cached["citations"],
+                "cached": True
+            }
+
         q_vec = embed_query(request.question)
         chunks = hybrid_search(request.repo_id, request.question, q_vec, request.top_k)
         answer = generate_code_answer(request.question, chunks)
@@ -118,11 +136,20 @@ def ask_codebase(request: AskRequest):
             }
             for c in chunks
         ]
+
+        set_cached_answer(
+            request.repo_id,
+            request.question,
+            request.top_k,
+            {"answer": answer, "citations": citations}
+        )
+
         return {
             "repo_id": request.repo_id,
             "question": request.question,
             "answer": answer,
-            "citations": citations
+            "citations": citations,
+            "cached": False
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI Q&A failed: {str(e)}")
