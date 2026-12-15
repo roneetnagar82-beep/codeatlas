@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 import redis
@@ -6,6 +7,9 @@ from repo_loader import load_github_repo
 from chunker import chunk_file
 from embedder import embed_texts, embed_query
 from database import get_connection, init_db, save_repo_and_chunks, get_all_repos, hybrid_search
+from rag_engine import generate_code_answer
+
+load_dotenv()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -20,6 +24,11 @@ class RepoRequest(BaseModel):
 class SearchRequest(BaseModel):
     repo_id: int
     query: str
+    top_k: int = 5
+
+class AskRequest(BaseModel):
+    repo_id: int
+    question: str
     top_k: int = 5
 
 @app.get("/")
@@ -90,3 +99,28 @@ def search_codebase(request: SearchRequest):
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+
+@app.post("/ask")
+def ask_codebase(request: AskRequest):
+    try:
+        q_vec = embed_query(request.question)
+        chunks = hybrid_search(request.repo_id, request.question, q_vec, request.top_k)
+        answer = generate_code_answer(request.question, chunks)
+        citations = [
+            {
+                "file_path": c["file_path"],
+                "start_line": c["start_line"],
+                "end_line": c["end_line"],
+                "match_type": c["match_type"],
+                "score": c["score"]
+            }
+            for c in chunks
+        ]
+        return {
+            "repo_id": request.repo_id,
+            "question": request.question,
+            "answer": answer,
+            "citations": citations
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AI Q&A failed: {str(e)}")
