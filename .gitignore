@@ -2,3 +2,7 @@ backend/venv/
 backend/__pycache__/
 .DS_Store
 .env
+
+node_modules/
+dist/
+.DS_Store
